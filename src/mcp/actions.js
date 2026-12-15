@@ -56,12 +56,17 @@ const needsConsent = (e) => e?.name === 'NEEDS_AUTHENTICATION_ERR' || e?.status 
 
 // Can the caller do this? Asked as the calling user first, which needs no admin right for the
 // app. Whether an issue is visible (bulkfetch applies Browse Projects and issue security) is
-// final: a clear no is a no. Any other no, or an error, falls through to the app-side lookup.
+// final: a clear no is a no. Any other no, or an error, falls through to the app-side lookup,
+// which may admit the caller to the verdict but never counts as seeing the issue (`note.seen`).
 // `note.consent` is set when the as-user call failed because the user has not authorised the app.
+// `note.seen` is set when the as-user call itself confirmed the issue is visible.
 const can = async (reader, accountId, permission, where, note = {}) => {
   try {
     const user = api.asUser();
-    if (permission === 'BROWSE_PROJECTS' && where.issueKey) return await viewerSeesIssue(user, where.issueKey);
+    if (permission === 'BROWSE_PROJECTS' && where.issueKey) {
+      note.seen = await viewerSeesIssue(user, where.issueKey);
+      return note.seen;
+    }
     if (permission === 'BROWSE_PROJECTS') {
       if (await viewerCanBrowseProject(user, where.projectKey)) return true;
     } else if (where.issueKey && (await viewerHasPermission(user, permission, where.issueKey))) return true;
@@ -72,6 +77,16 @@ const can = async (reader, accountId, permission, where, note = {}) => {
     return (await accountHasPermission(reader, accountId, permission, where)) === true;
   } catch {
     return false; // could not check: not allowed
+  }
+};
+
+// Evidence summaries need the caller's own confirmation: an error is a no, with no fallback to
+// the app-side lookup, whose project-level answer is looser than "can see this issue".
+const seesAsUser = async (issueKey) => {
+  try {
+    return (await viewerSeesIssue(api.asUser(), issueKey)) === true;
+  } catch {
+    return false;
   }
 };
 
@@ -90,10 +105,10 @@ export async function evaluateReleaseGate(payload = {}, context) {
 
     const result = await runGate(payload, { reader, via: VIA });
     const keys = evidenceIssueKeys(result).slice(0, MAX_VISIBILITY_CHECKS);
-    const seen = await Promise.all(keys.map((k) => can(reader, accountId, 'BROWSE_PROJECTS', { issueKey: k })));
+    const seen = await Promise.all(keys.map(seesAsUser));
     const r = redactForCaller(result, {
       visibleIds: new Set(keys.filter((_, i) => seen[i])),
-      targetVisible: Boolean(issueKey), // the caller's access to the gated issue was confirmed above
+      targetVisible: note.seen === true, // the caller's own check confirmed the gated issue (the override reason and recorder are released only then)
     });
 
     return {

@@ -2477,10 +2477,24 @@ describe('caller permission checks that do not need the app to be an admin', () 
     assert.doesNotMatch(r.message, /Authorise/);
   });
 
-  test('evaluate: a caller who has not authorised the app is still served when the app-side lookup answers yes', async () => {
-    site.needsConsent = true;
-    assert.equal((await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV)).verdict, 'PASS');
-  });
+  // The caller's own check could not answer, the app-side lookup grants Browse: the verdict is
+  // served, but nothing issue-specific is. Evidence summaries, the override reason and the
+  // recorder are all withheld, because the lookup answers at project level.
+  for (const [name, fault] of [['has not authorised the app', 'needsConsent'], ['own issue check fails with a 500', 'bulkfetchDown']]) {
+    test(`evaluate: a caller whose ${name} gets the verdict but no summary, override reason or recorder`, async () => {
+      site.issues = [SECURITY_BUG];
+      const rec = await recordGateOverride({ issueKey: 'SHIP-1', ...OVERRIDE }, ADMIN);
+      assert.equal(rec.error, undefined);
+      site[fault] = true;
+      const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV); // DEV is granted Browse by the lookup
+      assert.equal(r.verdict, 'PASS');
+      assert.equal(r.evidenceRedacted, true);
+      const text = JSON.stringify(r);
+      for (const secret of ['SQL injection', OVERRIDE.reason, 'acc-admin']) assert.ok(!text.includes(secret), secret);
+      assert.equal(r.override.reason, null);
+      assert.equal(r.override.recordedBy, null);
+    });
+  }
 
   test('evaluate: a reply that does not say whether the permission is held is a no', async () => {
     site.permissionLookupDown = true;
