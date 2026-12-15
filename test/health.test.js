@@ -161,18 +161,20 @@ describe('setup check rows', () => {
     assert.equal(statusOf('incidents', { incidents: null }), 'fail');
   });
 
-  test('permission lookup: found is ok; answered without the account, or failed, is a fail; nothing to test with is a warn', () => {
+  test('permission lookup: found is ok; answered without the account, or failed, is a warn (callers are checked as themselves); a missing account is a fail; nothing to test with is a warn', () => {
     const missing = rowOf('permission', { permissionLookup: { tested: true, ok: true, found: false, projectKey: 'SHIP' } });
-    assert.equal(missing.status, 'fail');
-    assert.match(missing.detail, /did not find your account on SHIP, a project you can browse\. MCP and Rovo calls will be refused\./);
+    assert.equal(missing.status, 'warn');
+    assert.match(missing.detail, /did not find your account on SHIP, a project you can browse\. Callers are checked as themselves\./);
+    assert.doesNotMatch(missing.detail, /will be refused/);
     const failed = rowOf('permission', { permissionLookup: { tested: true, ok: false, httpStatus: 403, projectKey: 'SHIP' } });
-    assert.equal(failed.status, 'fail');
-    assert.match(failed.detail, /The permission lookup failed \(HTTP 403\)/);
-    assert.match(failed.fix, /Read Jira users permission/);
+    assert.equal(failed.status, 'warn');
+    assert.match(failed.detail, /The fallback permission lookup failed \(HTTP 403\)/);
+    assert.doesNotMatch(failed.detail, /will be refused/);
+    assert.match(failed.fix, /authorise the app/);
     assert.equal(statusOf('permission', { permissionLookup: { tested: false, reason: 'no-account' } }), 'fail');
     assert.equal(statusOf('permission', { permissionLookup: { tested: false, reason: 'no-project' } }), 'warn');
     assert.equal(statusOf('permission', { permissionLookup: { tested: false, reason: 'project-search-failed', httpStatus: 500 } }), 'warn');
-    assert.equal(statusOf('permission', { permissionLookup: { tested: true, ok: true, found: 'yes', projectKey: 'SHIP' } }), 'fail');
+    assert.equal(statusOf('permission', { permissionLookup: { tested: true, ok: true, found: 'yes', projectKey: 'SHIP' } }), 'warn');
   });
 
   test('storage: each failed step is named', () => {
@@ -396,10 +398,10 @@ describe('admin resolver: healthCheck', () => {
     assert.ok(calls.every((c) => !c.path.startsWith('/rest/api/3/user/permission/search') && !c.path.startsWith('/rest/api/3/project/search')));
   });
 
-  test('the lookup answering without the account is a fail (the open question about the permission search)', async () => {
+  test('the lookup answering without the account is a warn (the open question about the permission search)', async () => {
     site.lookupFinds = false;
     const res = await invoke();
-    assert.equal(row(res, 'permission').status, 'fail');
+    assert.equal(row(res, 'permission').status, 'warn');
     assert.match(row(res, 'permission').detail, /did not find your account on SHIP/);
   });
 
@@ -418,7 +420,7 @@ describe('admin resolver: healthCheck', () => {
   test('a failed probe carries the HTTP status only: nothing from the response body comes back', async () => {
     Object.assign(site, { searchStatus: 503, incidentSearchStatus: 400, confluenceStatus: 401, lookupStatus: 403 });
     const res = await invoke();
-    assert.deepEqual(statuses(res), { ...ALL_OK, jira: 'fail', confluence: 'fail', runbook: 'fail', incidents: 'fail', permission: 'fail' });
+    assert.deepEqual(statuses(res), { ...ALL_OK, jira: 'fail', confluence: 'fail', runbook: 'fail', incidents: 'fail', permission: 'warn' });
     const text = JSON.stringify(res);
     for (const part of ['SECRET', 'SHIP-7', 'SQL injection', 'errorMessages']) assert.ok(!text.includes(part), part);
     assert.match(row(res, 'jira').detail, /\(HTTP 503\)/);

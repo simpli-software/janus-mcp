@@ -109,19 +109,18 @@ function incidentRow(probe, policy) {
 function permissionRow(probe) {
   const name = 'Permission lookup (MCP and Rovo)';
   const refused = 'MCP and Rovo calls will be refused.';
+  // Callers are checked as themselves first; this lookup is only the fallback for callers who
+  // have not authorised the app, so a failure here is a warning, not a refusal for everyone.
+  const fallback = 'Callers are checked as themselves. A caller who has not authorised the Janus app may be refused.';
+  const fix = 'Nothing to change in Jira. Tell people who call Janus from an external client to authorise the app (Connected apps).';
   if (probe?.tested === true && probe.ok === true && probe.found === true) {
     return ok('permission', name, `Janus can check a caller's Jira permissions. Tested with your account on ${probe.projectKey}.`);
   }
   if (probe?.tested === true && probe.ok === true) {
-    return fail(
-      'permission',
-      name,
-      `The lookup answered but did not find your account on ${probe.projectKey}, a project you can browse. ${refused}`,
-      'This is a limit in the app, not in your setup. See "Setup check" in the README and report this row to the maintainer.',
-    );
+    return warn('permission', name, `The fallback lookup answered but did not find your account on ${probe.projectKey}, a project you can browse. ${fallback}`, fix);
   }
   if (probe?.tested === true) {
-    return fail('permission', name, `The permission lookup failed (${errorText(probe)}). ${refused}`, 'Reinstall or upgrade Janus on Jira so it has the Read Jira users permission.');
+    return warn('permission', name, `The fallback permission lookup failed (${errorText(probe)}). ${fallback}`, fix);
   }
   if (probe?.reason === 'no-account') {
     return fail('permission', name, `Janus was not told which account is asking. ${refused}`, 'Reload the page and run the setup check again.');
