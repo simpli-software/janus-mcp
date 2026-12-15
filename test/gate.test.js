@@ -83,6 +83,8 @@ function fakeRequester(as) {
       const path = pathOf(r);
       calls.push({ as, path, init });
       if (site.explode) throw new Error(site.explode);
+      // What Forge raises for a user who has not authorised the app (@forge/api NeedsAuthenticationError).
+      if (site.needsConsent && as === 'user') throw Object.assign(new Error('Authentication Required'), { name: 'NEEDS_AUTHENTICATION_ERR', status: 401 });
       if (site.explodeSearch && path === '/rest/api/3/search/jql') throw new Error(site.explodeSearch);
       if (path === '/rest/api/3/serverInfo') return json(200, { baseUrl: 'https://demo.atlassian.net' });
       if (path === '/rest/api/3/issuetype') return json(200, site.issueTypes);
@@ -107,10 +109,24 @@ function fakeRequester(as) {
         if (site.bulkfetchDown) return json(500, {});
         if (site.bulkfetchReply) return json(200, site.bulkfetchReply);
         const { issueIdsOrKeys } = JSON.parse(init.body);
-        return json(200, { issues: issueIdsOrKeys.filter((k) => !site.hiddenFromViewer.includes(k)).map((key) => ({ key })) });
+        const mayBrowse = (k) =>
+          mcpCaller === null || as !== 'user' || ((site.grants.BROWSE_PROJECTS[projectOf(k)] || []).includes(mcpCaller) && (!site.securityLevel.includes(k) || mcpCaller === 'acc-sec'));
+        return json(200, { issues: issueIdsOrKeys.filter((k) => !site.hiddenFromViewer.includes(k) && mayBrowse(k)).map((key) => ({ key })) });
+      }
+      if (/^\/rest\/api\/3\/project\/[^/?]+$/.test(path)) {
+        if (site.explodeProject) throw new Error('ECONNRESET');
+        const key = path.split('/')[5];
+        return site.unreadableProjects.includes(key) ? json(site.unreadableStatus, {}) : json(200, { key });
       }
       if (path.startsWith('/rest/api/3/mypermissions')) {
         if (site.myPermissionsDown) return json(500, {});
+        const asked = param(path, 'permissions');
+        // What the calling user holds, when a test sets it. Unset: only Edit Issues is answered.
+        if (site.userPerms && asked !== 'EDIT_ISSUES') {
+          if (site.userPermsDown) return json(401, {});
+          if (site.userPermsMalformed) return json(200, { permissions: {} });
+          return json(200, { permissions: { [asked]: { havePermission: site.userPerms[asked] === true } } });
+        }
         return json(200, { permissions: { EDIT_ISSUES: { havePermission: site.viewerCanEdit } } });
       }
       if (path.startsWith('/rest/api/3/user/permission/search')) {
@@ -148,7 +164,21 @@ mock.module('@forge/api', {
   namedExports: { route: (await import('@forge/api')).route },
 });
 
-const { evaluateReleaseGate, getPolicyRules, recordGateOverride } = await import('../src/mcp/actions.js');
+const actions = await import('../src/mcp/actions.js');
+const { getPolicyRules } = actions;
+// While an MCP action runs, `mcpCaller` is the invoking account: the fake answers "can this
+// user see the issue" (bulkfetch as the user) from the same grants the app-side lookup uses.
+let mcpCaller = null;
+const asInvoker = (fn) => async (payload, ctx) => {
+  mcpCaller = ctx?.principal?.accountId ?? ctx?.accountId ?? null;
+  try {
+    return await fn(payload, ctx);
+  } finally {
+    mcpCaller = null;
+  }
+};
+const evaluateReleaseGate = asInvoker(actions.evaluateReleaseGate);
+const recordGateOverride = asInvoker(actions.recordGateOverride);
 const { handler: panel } = await import('../src/resolvers/index.js');
 const { recordOverride } = await import('../src/lib/gate.js');
 const { savePolicy, saveFreezeWindows, resetPolicy } = await import('../src/lib/store.js');
@@ -196,6 +226,8 @@ beforeEach(() => {
     },
     securityLevel: [],
     hiddenFromViewer: [],
+    unreadableProjects: [],
+    unreadableStatus: 404,
     viewerCanEdit: true,
     comments: [],
   };
@@ -208,7 +240,7 @@ describe('evaluate-release-gate action', () => {
     assert.equal(r.score, 100);
     assert.deepEqual(r.warnings, []);
     assert.deepEqual(r.scope, { projectKey: 'SHIP', issueKey: 'SHIP-1', releaseTag: 'v2.4.0', serviceName: 'payments' });
-    assert.ok(calls.length > 0 && calls.every((c) => c.as === 'app'));
+    assert.ok(calls.length > 0 && calls.filter((c) => !c.path.startsWith('/rest/api/3/mypermissions') && c.path !== '/rest/api/3/issue/bulkfetch').every((c) => c.as === 'app'));
   });
 
   test('derives release and service from the issue', async () => {
@@ -357,6 +389,7 @@ describe('evaluate-release-gate action', () => {
   test('if the permission lookup fails, the caller is refused', async () => {
     site.issues = [SECURITY_BUG];
     site.permissionLookupDown = true;
+    site.bulkfetchDown = true; // the caller's own check cannot answer either
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(r.error, 'FORBIDDEN');
     assert.equal(r.verdict, 'BLOCK');
@@ -799,7 +832,7 @@ describe('record-gate-override action', () => {
     site.issues = [SECURITY_BUG];
     site.permissionLookupDown = true;
     const out = await recordGateOverride(req, ADMIN);
-    assert.equal(out.error, 'GATE_ERROR');
+    assert.equal(out.error, 'FORBIDDEN');
     assert.equal(store.size, 0);
     assert.equal(site.comments.length, 0);
   });
@@ -1035,6 +1068,8 @@ const hoursFromNow = (h) => new Date(Date.now() + h * 3600000).toISOString();
 const freeze = (id, fromHours, toHours, name = `Freeze ${id}`) => ({ id, name, from: hoursFromNow(fromHours), to: hoursFromNow(toHours) });
 const ruleOf = (r, rule) => r.rules.find((x) => x.rule === rule);
 const permissionLookups = () => calls.filter((c) => c.path.startsWith('/rest/api/3/user/permission/search'));
+// Issue keys asked about as the calling user (is this issue visible to them).
+const visibilityChecks = () => calls.filter((c) => c.as === 'user' && c.path === '/rest/api/3/issue/bulkfetch').map((c) => JSON.parse(c.init.body).issueIdsOrKeys[0]);
 const OVERRIDE = { approver: 'Ana Lead', reason: 'CAB approved emergency fix', expiresHours: 4 };
 
 describe('change freeze through the gate', () => {
@@ -1057,9 +1092,7 @@ describe('change freeze through the gate', () => {
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(r.verdict, 'BLOCK');
     assert.equal(r.evidenceRedacted, false);
-    const lookups = permissionLookups();
-    assert.equal(lookups.length, 1); // the caller's access to the gated issue, nothing else
-    assert.equal(param(lookups[0].path, 'issueKey'), 'SHIP-1');
+    assert.deepEqual(visibilityChecks(), ['SHIP-1']); // the caller's access to the gated issue, nothing else
     assert.ok(calls.every((c) => !/ship-12|ops-9/i.test(c.path) && !/ship-12|ops-9/i.test(String(c.init?.body ?? ''))));
   });
 
@@ -1068,7 +1101,7 @@ describe('change freeze through the gate', () => {
     site.issues = [SECURITY_BUG];
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.deepEqual(r.failedRules.map((f) => f.rule), ['NO_OPEN_BLOCKERS', 'CHANGE_FREEZE']);
-    assert.deepEqual(permissionLookups().map((c) => param(c.path, 'issueKey')), ['SHIP-1', 'SHIP-7']);
+    assert.deepEqual(visibilityChecks(), ['SHIP-1', 'SHIP-7']);
     assert.ok(r.evidenceLinks.some((l) => l.label === 'SHIP-7: SQL injection in refund endpoint'));
   });
 
@@ -2342,5 +2375,216 @@ describe('what the history resolver returns about evidence', () => {
     // Each rule is exactly a rule id, a status, a reason code and a list of ids.
     for (const run of res.data.runs) for (const rule of run.rules) assert.deepEqual(Object.keys(rule), ['rule', 'status', 'code', 'ids']);
     assert.deepEqual(res.data.changes.rules[0], { rule: 'NO_OPEN_BLOCKERS', status: { from: 'PASS', to: 'BLOCK' }, code: { from: 'OK', to: 'OPEN_BLOCKERS' }, added: ['SHIP-7'], removed: [] });
+  });
+});
+
+describe('caller permission checks that do not need the app to be an admin', () => {
+  const OUTSIDER = asCaller('acc-outsider'); // not granted anything by the app-side lookup
+  const userChecks = () => calls.filter((c) => c.as === 'user' && c.path.startsWith('/rest/api/3/mypermissions'));
+
+  test('evaluate: a caller who holds Browse Projects as themselves is served when the app-side lookup is refused', async () => {
+    site.permissionLookupDown = true; // user/permission/search needs Administer: 403 for the app
+    site.userPerms = { BROWSE_PROJECTS: true };
+    site.grants.BROWSE_PROJECTS.SHIP.push('acc-outsider'); // the issue is visible to this user (bulkfetch as the user)
+    const byIssue = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, OUTSIDER);
+    assert.equal(byIssue.verdict, 'PASS');
+    const byProject = await evaluateReleaseGate({ projectKey: 'SHIP' }, OUTSIDER);
+    assert.equal(byProject.verdict, 'PASS');
+    assert.equal(visibilityChecks()[0], 'SHIP-1');
+    assert.ok(userChecks().some((c) => param(c.path, 'permissions') === 'BROWSE_PROJECTS' && param(c.path, 'projectKey') === 'SHIP'));
+  });
+
+  test('evaluate: the caller check is not trusted past a no: a no from both checks is refused', async () => {
+    site.permissionLookupDown = true;
+    site.userPerms = { BROWSE_PROJECTS: false };
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, OUTSIDER);
+    assert.equal(r.error, 'FORBIDDEN');
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(searches().length, 0);
+  });
+
+  test('evaluate: an error from the caller check, with the lookup also failing, is refused', async () => {
+    site.permissionLookupDown = true;
+    site.userPerms = { BROWSE_PROJECTS: true };
+    site.userPermsDown = true;
+    const r = await evaluateReleaseGate({ projectKey: 'SHIP' }, OUTSIDER);
+    assert.equal(r.error, 'FORBIDDEN');
+    assert.equal(searches().length, 0);
+  });
+
+  test('evaluate: the existing lookup is still the fallback when the caller check cannot answer', async () => {
+    site.bulkfetchDown = true;
+    assert.equal((await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV)).verdict, 'PASS');
+    assert.equal((await evaluateReleaseGate({ issueKey: 'SHIP-1' }, OUTSIDER)).error, 'FORBIDDEN');
+  });
+
+  test('override: Administer Projects held as the caller is enough when the app-side lookup is refused', async () => {
+    site.issues = [SECURITY_BUG];
+    site.permissionLookupDown = true;
+    site.userPerms = { BROWSE_PROJECTS: true, ADMINISTER_PROJECTS: true };
+    const out = await recordGateOverride({ issueKey: 'SHIP-1', approver: 'Ana Lead', reason: 'CAB approved emergency fix', expiresHours: 4 }, OUTSIDER);
+    assert.equal(out.error, undefined);
+    assert.equal(site.comments.length, 1);
+    const asked = userChecks().find((c) => param(c.path, 'permissions') === 'ADMINISTER_PROJECTS');
+    assert.equal(param(asked.path, 'issueKey'), 'SHIP-1');
+  });
+
+  test('override: without Administer Projects as the caller and no lookup, nothing is stored', async () => {
+    site.issues = [SECURITY_BUG];
+    site.permissionLookupDown = true;
+    site.userPerms = { ADMINISTER_PROJECTS: false };
+    const out = await recordGateOverride({ issueKey: 'SHIP-1', approver: 'Ana Lead', reason: 'CAB approved emergency fix', expiresHours: 4 }, DEV);
+    assert.equal(out.error, 'FORBIDDEN');
+    assert.equal(site.comments.length, 0);
+    assert.equal(store.size, 0);
+  });
+
+  test('evaluate: an issue the caller cannot see is withheld even when the caller holds Browse Projects on its project', async () => {
+    site.issues = [SECURITY_BUG];
+    site.userPerms = { BROWSE_PROJECTS: true }; // a project-level check would say yes, and so does the app-side lookup
+    site.hiddenFromViewer = ['SHIP-7']; // issue security: bulkfetch as the caller does not return it
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.evidenceRedacted, true);
+    assert.ok(!JSON.stringify(r).includes('SQL injection'));
+    assert.ok(r.evidenceLinks.some((l) => l.label === 'SHIP-7'));
+  });
+
+  test('evaluate: an issue the caller cannot see is final: the app-side lookup is not asked', async () => {
+    site.grants.BROWSE_PROJECTS.SHIP.push('acc-outsider'); // the lookup would say yes
+    site.hiddenFromViewer = ['SHIP-1'];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, OUTSIDER);
+    assert.equal(r.error, 'FORBIDDEN');
+    assert.equal(permissionLookups().length, 0);
+  });
+
+  test('evaluate: a caller who has not authorised the app is told to, and still refused', async () => {
+    site.permissionLookupDown = true;
+    site.needsConsent = true;
+    for (const input of [{ issueKey: 'SHIP-1' }, { projectKey: 'SHIP' }]) {
+      const r = await evaluateReleaseGate(input, DEV);
+      assert.equal(r.error, 'FORBIDDEN');
+      assert.equal(r.verdict, 'BLOCK');
+      assert.match(r.message, /Authorise the Janus app/);
+    }
+    assert.equal(searches().length, 0);
+  });
+
+  test('evaluate: any other failure keeps the plain refusal, without the authorise advice', async () => {
+    site.permissionLookupDown = true;
+    site.bulkfetchDown = true;
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.error, 'FORBIDDEN');
+    assert.doesNotMatch(r.message, /Authorise/);
+  });
+
+  // The caller's own check could not answer, the app-side lookup grants Browse: the verdict is
+  // served, but nothing issue-specific is. Evidence summaries, the override reason and the
+  // recorder are all withheld, because the lookup answers at project level.
+  for (const [name, fault] of [['has not authorised the app', 'needsConsent'], ['own issue check fails with a 500', 'bulkfetchDown']]) {
+    test(`evaluate: a caller whose ${name} gets the verdict but no summary, override reason or recorder`, async () => {
+      site.issues = [SECURITY_BUG];
+      const rec = await recordGateOverride({ issueKey: 'SHIP-1', ...OVERRIDE }, ADMIN);
+      assert.equal(rec.error, undefined);
+      site[fault] = true;
+      const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV); // DEV is granted Browse by the lookup
+      assert.equal(r.verdict, 'PASS');
+      assert.equal(r.evidenceRedacted, true);
+      const text = JSON.stringify(r);
+      for (const secret of ['SQL injection', OVERRIDE.reason, 'acc-admin']) assert.ok(!text.includes(secret), secret);
+      assert.equal(r.override.reason, null);
+      assert.equal(r.override.recordedBy, null);
+    });
+  }
+
+  test('evaluate: a reply that does not say whether the permission is held is a no', async () => {
+    site.permissionLookupDown = true;
+    site.userPerms = {};
+    site.userPermsMalformed = true;
+    assert.equal((await evaluateReleaseGate({ projectKey: 'SHIP' }, DEV)).error, 'FORBIDDEN');
+  });
+
+  test('override: a caller who has not authorised the app is told to, and nothing is stored', async () => {
+    site.issues = [SECURITY_BUG];
+    site.permissionLookupDown = true;
+    site.needsConsent = true;
+    const out = await recordGateOverride({ issueKey: 'SHIP-1', ...OVERRIDE }, ADMIN);
+    assert.equal(out.error, 'FORBIDDEN');
+    assert.match(out.message, /Authorise the Janus app/);
+    assert.equal(site.comments.length, 0);
+    assert.equal(store.size, 0);
+  });
+
+  test('override: a clear no as the caller with the lookup failing is FORBIDDEN, not GATE_ERROR', async () => {
+    site.issues = [SECURITY_BUG];
+    site.permissionLookupDown = true;
+    site.userPerms = { ADMINISTER_PROJECTS: false };
+    assert.equal((await recordGateOverride({ issueKey: 'SHIP-1', ...OVERRIDE }, ADMIN)).error, 'FORBIDDEN');
+  });
+
+  test('override: a no as the caller is not final: the app-side lookup can still grant it (existing behaviour, pinned)', async () => {
+    site.issues = [SECURITY_BUG];
+    site.userPerms = { ADMINISTER_PROJECTS: false };
+    assert.equal((await recordGateOverride({ issueKey: 'SHIP-1', ...OVERRIDE }, ADMIN)).error, undefined);
+  });
+});
+
+describe('caller identity from the Forge context', () => {
+  test('an account id on the context argument itself is accepted', async () => {
+    assert.equal((await evaluateReleaseGate({ issueKey: 'SHIP-1' }, { accountId: 'acc-dev' })).verdict, 'PASS');
+  });
+
+  test('the principal wins over a different account id on the context', async () => {
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, { accountId: 'acc-dev', principal: { accountId: 'acc-outsider' } });
+    assert.equal(r.error, 'FORBIDDEN');
+  });
+
+  test('no account id in the context means refused, whatever the payload says', async () => {
+    const payload = { issueKey: 'SHIP-1', accountId: 'acc-dev', context: { accountId: 'acc-dev' }, principal: { accountId: 'acc-dev' } };
+    for (const ctx of [undefined, {}, { accountId: '  ' }, { accountId: 42 }, { principal: {}, accountId: null }]) {
+      const r = await evaluateReleaseGate(payload, ctx);
+      assert.equal(r.error, 'FORBIDDEN');
+      assert.equal(r.verdict, 'BLOCK');
+    }
+    assert.equal((await recordGateOverride({ ...payload, approver: 'Ana Lead', reason: 'CAB approved emergency fix', expiresHours: 4 }, {})).error, 'FORBIDDEN');
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe('a project or release gate confirms the app can read the project', () => {
+  const sourceCode = (r) => ruleOf(r, 'NO_OPEN_BLOCKERS').code;
+
+  test('a project the app cannot read is "could not verify", never a pass with zero issues', async () => {
+    for (const status of [403, 404, 500]) {
+      site.unreadableProjects = ['SHIP'];
+      site.unreadableStatus = status;
+      site.issues = []; // what a search the app cannot browse would show
+      for (const input of [{ projectKey: 'SHIP' }, { projectKey: 'SHIP', releaseTag: 'v2.4.0' }]) {
+        const r = await evaluateReleaseGate(input, DEV);
+        assert.equal(r.verdict, 'BLOCK', `${status} ${JSON.stringify(input)}`);
+        assert.equal(sourceCode(r), 'SOURCE_UNAVAILABLE', `${status} ${JSON.stringify(input)}`);
+      }
+      assert.equal(searches().filter((c) => !/issuetype in/.test(JSON.parse(c.init.body).jql)).length, 0, 'no blocker search is made for a project that could not be read');
+      calls.length = 0;
+    }
+  });
+
+  test('a project that fails with a thrown error is also "could not verify"', async () => {
+    site.explodeProject = true;
+    const r = await evaluateReleaseGate({ projectKey: 'SHIP' }, DEV);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(sourceCode(r), 'SOURCE_UNAVAILABLE');
+  });
+
+  test('a readable project is gated as before, and the project is read as the app', async () => {
+    const r = await evaluateReleaseGate({ projectKey: 'SHIP' }, DEV);
+    assert.equal(r.verdict, 'PASS');
+    const read = calls.filter((c) => /^\/rest\/api\/3\/project\/SHIP$/.test(c.path));
+    assert.equal(read.length, 1);
+    assert.equal(read[0].as, 'app');
+  });
+
+  test('an issue gate does not read the project: it already read the issue', async () => {
+    await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(calls.filter((c) => /^\/rest\/api\/3\/project\/[^/]+$/.test(c.path)).length, 0);
   });
 });

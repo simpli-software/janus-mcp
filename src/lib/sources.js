@@ -80,6 +80,20 @@ function toIssue(raw, baseUrl) {
   };
 }
 
+/**
+ * Can the app read this project? JQL silently leaves out what the app cannot browse, so an
+ * unreadable project would look like one with no blockers. Any failure is a failed read,
+ * in the same shape fetchBlockers gives.
+ */
+export async function checkProjectReadable(requester, projectKey) {
+  try {
+    await readJson(await requester.requestJira(route`/rest/api/3/project/${projectKey}`, { headers: { Accept: 'application/json' } }), 'Jira project read');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, items: [], error: safeMessage(e) };
+  }
+}
+
 export async function fetchBlockers(requester, scope, baseUrl) {
   try {
     const issues = await searchAll(requester, blockerJql(scope));

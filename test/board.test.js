@@ -103,6 +103,7 @@ function fakeRequester(as) {
       if (site.hangPath && path.startsWith(site.hangPath)) return never;
       if (path === '/rest/api/3/serverInfo') return json(200, { baseUrl: 'https://demo.atlassian.net' });
       if (path === '/rest/api/3/issuetype') return json(200, site.issueTypes);
+      if (/^\/rest\/api\/3\/project\/[^/?]+$/.test(path)) return json(200, { key: path.split('/')[5] });
       if (path.startsWith('/rest/api/3/mypermissions')) {
         if (site.myPermissionsDown) return json(500, {});
         return json(200, site.myPermissionsReply ?? { permissions: { BROWSE_PROJECTS: { havePermission: site.canBrowse } } });

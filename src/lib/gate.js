@@ -12,7 +12,7 @@ import { CONCURRENCY } from '../policy/board.js';
 import { overrideAuditAdf } from '../policy/audit.js';
 import { loadPolicyLayers, loadOverrides, saveOverride } from './store.js';
 import { recordRun, pinRun, safePolicyHash, NOT_RECORDED, RECORD_BUDGET_MS } from './history.js';
-import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, fetchVersionNames, fetchVersions, postIssueComment } from './sources.js';
+import { issueContext, jiraBaseUrl, checkProjectReadable, fetchBlockers, fetchIncidents, fetchRunbooks, fetchVersionNames, fetchVersions, postIssueComment } from './sources.js';
 
 // Said on a run that gets no receipt by design. Plain, so an agent can repeat it.
 export const NO_RECEIPT_FOR_SCOPE =
@@ -169,7 +169,7 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
 
   const baseUrl = await jiraBaseUrl(reader);
   const [blockers, incidents, runbooks, overrides, plan] = await Promise.all([
-    fetchBlockers(reader, scope, baseUrl),
+    blockersFor(reader, scope, baseUrl),
     readIncidents(reader, policy, baseUrl),
     fetchRunbooks(reader, scope),
     loadOverrides(target, now),
@@ -179,6 +179,16 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
 
   const engineInput = engineInputFor({ target, scope, release, storedPolicy, now, blockers, incidents, runbooks, overrides, excludeIssueKey });
   return evaluateAndRecord(engineInput, { scope, via, record: !excludeIssueKey && plan.record, notes, unrecordedNote: plan.note });
+}
+
+// An issue gate has already read its issue (resolveScope throws if it cannot). A project or
+// release gate has read nothing yet, so it confirms the app can read the project first.
+async function blockersFor(reader, scope, baseUrl) {
+  if (!scope.issueKey) {
+    const readable = await checkProjectReadable(reader, scope.projectKey);
+    if (!readable.ok) return readable;
+  }
+  return fetchBlockers(reader, scope, baseUrl);
 }
 
 // The policy as configured, the policy the engine will use, and a note for each layer that

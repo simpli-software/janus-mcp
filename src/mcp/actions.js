@@ -1,14 +1,16 @@
 // Rovo MCP action handlers (exposed by the `rovo:mcp` module `janus-mcp`).
 //
-// All product calls use api.asApp(). The verdict must be complete and identical for every
-// caller, and must not depend on a per-user grant when an external MCP client such as
-// Claude Code calls these tools remotely.
+// The verdict is read with api.asApp(), so it is complete and identical for every caller.
+// Who may ask is not: the caller is checked as themselves (api.asUser()), which for an
+// external MCP client such as Claude Code needs the user to have authorised the app. Without
+// that the caller is refused with a message saying so, or served by the app-side lookup.
 //
 // The app can see more than the caller, so each handler checks the caller itself:
 //  - The caller is identified only from the platform's invocation context, never from the
 //    payload. An unidentified caller is refused.
-//  - evaluate: the caller must have Browse Projects on the gated issue or project. Issue
-//    summaries are returned only for issues the caller can browse (policy/redact.js).
+//  - evaluate: the caller must be able to see the gated issue, or have Browse Projects on the
+//    gated project. Issue summaries are returned only for issues the caller can see
+//    (policy/redact.js).
 //  - override: the tool the gated agent could reach is held to a higher bar than the Jira
 //    panel. The caller must have Administer Projects, and policy can turn it off.
 
@@ -19,7 +21,7 @@ import { parseGateInput } from '../policy/inputs.js';
 import { redactForCaller, evidenceIssueKeys } from '../policy/redact.js';
 import { runGate, recordOverride } from '../lib/gate.js';
 import { loadStoredPolicy, loadPolicyHistory } from '../lib/store.js';
-import { accountHasPermission } from '../lib/sources.js';
+import { accountHasPermission, viewerHasPermission, viewerCanBrowseProject, viewerSeesIssue } from '../lib/sources.js';
 
 const KNOWN_CODES = new Set(['INVALID_INPUT', 'INVALID_OVERRIDE', 'FORBIDDEN']);
 const MAX_VISIBILITY_CHECKS = 10;
@@ -27,10 +29,11 @@ const MAX_VISIBILITY_CHECKS = 10;
 // carries nothing that reliably tells them apart, so both are recorded as `mcp`.
 const VIA = 'mcp';
 
-// Forge passes the invoking principal in the second argument. Payload fields are caller
-// input and are never trusted for identity.
+// Forge passes the invoking user in the second argument. The principal form is documented on
+// the function-arguments page; the top-level accountId form is not confirmed there.
+// Payload fields are caller input and are never trusted for identity.
 const callerAccountId = (context) => {
-  const id = context?.principal?.accountId;
+  const id = context?.principal?.accountId ?? context?.accountId;
   return typeof id === 'string' && id.trim() !== '' ? id : null;
 };
 
@@ -43,11 +46,47 @@ const fail = (e, withVerdict = true) => ({
 
 const forbidden = (message, withVerdict = true) => ({ error: 'FORBIDDEN', message, ...(withVerdict ? { verdict: 'BLOCK' } : {}) });
 
-const can = async (reader, accountId, permission, where) => {
+const CONSENT_MESSAGE =
+  'Janus could not check your access as you. Authorise the Janus app for your Atlassian account (Connected apps), then try again.';
+
+// Forge signals a user who has not authorised the app with NeedsAuthenticationError (name
+// NEEDS_AUTHENTICATION_ERR, status 401). Atlassian does not document the exact error a remote
+// MCP call raises, so any 401 from the as-user call is treated the same way.
+const needsConsent = (e) => e?.name === 'NEEDS_AUTHENTICATION_ERR' || e?.status === 401;
+
+// Can the caller do this? Asked as the calling user first, which needs no admin right for the
+// app. Whether an issue is visible (bulkfetch applies Browse Projects and issue security) is
+// final: a clear no is a no. Any other no, or an error, falls through to the app-side lookup,
+// which may admit the caller to the verdict but never counts as seeing the issue (`note.seen`).
+// `note.consent` is set when the as-user call failed because the user has not authorised the app.
+// `note.seen` is set when the as-user call itself confirmed the issue is visible.
+const can = async (reader, accountId, permission, where, note = {}) => {
+  try {
+    const user = api.asUser();
+    if (permission === 'BROWSE_PROJECTS' && where.issueKey) {
+      note.seen = await viewerSeesIssue(user, where.issueKey);
+      return note.seen;
+    }
+    if (permission === 'BROWSE_PROJECTS') {
+      if (await viewerCanBrowseProject(user, where.projectKey)) return true;
+    } else if (where.issueKey && (await viewerHasPermission(user, permission, where.issueKey))) return true;
+  } catch (e) {
+    note.consent = needsConsent(e);
+  }
   try {
     return (await accountHasPermission(reader, accountId, permission, where)) === true;
   } catch {
     return false; // could not check: not allowed
+  }
+};
+
+// Evidence summaries need the caller's own confirmation: an error is a no, with no fallback to
+// the app-side lookup, whose project-level answer is looser than "can see this issue".
+const seesAsUser = async (issueKey) => {
+  try {
+    return (await viewerSeesIssue(api.asUser(), issueKey)) === true;
+  } catch {
+    return false;
   }
 };
 
@@ -59,16 +98,17 @@ export async function evaluateReleaseGate(payload = {}, context) {
 
     const reader = api.asApp();
     const where = issueKey ? { issueKey } : { projectKey };
-    if (!(await can(reader, accountId, 'BROWSE_PROJECTS', where))) {
-      return forbidden(`Your access to ${issueKey || projectKey} could not be confirmed.`);
+    const note = {};
+    if (!(await can(reader, accountId, 'BROWSE_PROJECTS', where, note))) {
+      return forbidden(note.consent ? CONSENT_MESSAGE : `Your access to ${issueKey || projectKey} could not be confirmed.`);
     }
 
     const result = await runGate(payload, { reader, via: VIA });
     const keys = evidenceIssueKeys(result).slice(0, MAX_VISIBILITY_CHECKS);
-    const seen = await Promise.all(keys.map((k) => can(reader, accountId, 'BROWSE_PROJECTS', { issueKey: k })));
+    const seen = await Promise.all(keys.map(seesAsUser));
     const r = redactForCaller(result, {
       visibleIds: new Set(keys.filter((_, i) => seen[i])),
-      targetVisible: Boolean(issueKey), // the caller's access to the gated issue was confirmed above
+      targetVisible: note.seen === true, // the caller's own check confirmed the gated issue (the override reason and recorder are released only then)
     });
 
     return {
@@ -135,7 +175,12 @@ export async function recordGateOverride(payload = {}, context) {
       writer: reader,
       recordedBy: accountId,
       via: VIA,
-      canEdit: (issueKey) => accountHasPermission(reader, accountId, 'ADMINISTER_PROJECTS', { issueKey }),
+      canEdit: async (issueKey) => {
+        const note = {};
+        const ok = await can(reader, accountId, 'ADMINISTER_PROJECTS', { issueKey }, note);
+        if (!ok && note.consent) throw Object.assign(new Error(CONSENT_MESSAGE), { code: 'FORBIDDEN' });
+        return ok;
+      },
     });
     return {
       recorded: true,
