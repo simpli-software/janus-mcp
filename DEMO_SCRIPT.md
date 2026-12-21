@@ -21,7 +21,7 @@ Keys such as SHIP-1 are placeholders. The real keys come from the output of `scr
     With a 1-day limit, the payments and search runbooks also go stale. On the day of recording, edit the "Payments rollback runbook" and "Search rollback runbook" pages in Confluence (any edit). That makes them fresh, so payments clears after the bug is fixed and search passes.
   - **Option B: default limit.** Keep the default of 30 days. The seed cannot back-date a page. Delete the seeded "Checkout rollback runbook" page, and make sure the only checkout runbook page left is more than 30 days old. Search keeps its fresh runbook and passes.
 - [ ] **Incident issue type.** The site needs a Jira Service Management incident issue type (`Incident` or `[System] Incident`). Without one, every release shows WARN. If the site has none, turn off Check incidents on the Janus policy page.
-- [ ] **App installed.** On the site:
+- [ ] **App installed.** One installation covers Jira and Confluence on the site. Install Jira first, then add Confluence to the same installation. Never install in Confluence alone. On the site:
 
   ```bash
   forge install --site <site>.atlassian.net --product jira
