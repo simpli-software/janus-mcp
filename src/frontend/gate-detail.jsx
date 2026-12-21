@@ -527,14 +527,25 @@ function OverrideModal({ gate, onSubmit, onClose }) {
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState(null);
+  // The latest typed values. UI Kit hands a button the handler from an earlier render, so
+  // the click must read what was typed from here, not from the state that handler closed over.
+  const typed = useRef({ approver: '', reason: '', hours: defaultHours(gate.policy.maxOverrideHours) });
+
+  // A field's message goes as soon as its own value is good, without waiting for the next submit.
+  const edit = (field, value) => {
+    typed.current = { ...typed.current, [field]: value };
+    const found = overrideFormErrors(typed.current);
+    setErrors((shown) => Object.fromEntries(Object.entries(shown).filter(([key]) => found[key])));
+  };
 
   const submit = async () => {
-    const found = overrideFormErrors({ approver, reason });
+    const now = typed.current;
+    const found = overrideFormErrors({ approver: now.approver, reason: now.reason });
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     setSaving(true);
     setServerError(null);
-    const res = await onSubmit({ approver, reason, expiresHours: hours });
+    const res = await onSubmit({ approver: now.approver, reason: now.reason, expiresHours: now.hours });
     setSaving(false);
     if (!res.ok) setServerError(res.error);
   };
@@ -560,7 +571,7 @@ function OverrideModal({ gate, onSubmit, onClose }) {
               Approved by
               <RequiredAsterisk />
             </Label>
-            <Textfield id="sf-approver" value={approver} isInvalid={Boolean(errors.approver)} maxLength={128} onChange={(e) => setApprover(e.target.value)} />
+            <Textfield id="sf-approver" value={approver} isInvalid={Boolean(errors.approver)} maxLength={128} onChange={(e) => (setApprover(e.target.value), edit('approver', e.target.value))} />
             {errors.approver && <ErrorMessage>{errors.approver}</ErrorMessage>}
             <HelperMessage>The person who accepted the risk.</HelperMessage>
           </Stack>
@@ -569,7 +580,7 @@ function OverrideModal({ gate, onSubmit, onClose }) {
               Ends after
               <RequiredAsterisk />
             </Label>
-            <Select inputId="sf-hours" options={options} value={options.find((o) => o.value === hours)} onChange={(o) => setHours(o.value)} />
+            <Select inputId="sf-hours" options={options} value={options.find((o) => o.value === hours)} onChange={(o) => (setHours(o.value), edit('hours', o.value))} />
             <HelperMessage>Longest allowed: {gate.policy.maxOverrideHours} hours.</HelperMessage>
           </Stack>
           <Stack space="space.050">
@@ -577,7 +588,7 @@ function OverrideModal({ gate, onSubmit, onClose }) {
               Reason
               <RequiredAsterisk />
             </Label>
-            <TextArea id="sf-reason" value={reason} isInvalid={Boolean(errors.reason)} maxLength={1000} onChange={(e) => setReason(e.target.value)} />
+            <TextArea id="sf-reason" value={reason} isInvalid={Boolean(errors.reason)} maxLength={1000} onChange={(e) => (setReason(e.target.value), edit('reason', e.target.value))} />
             {errors.reason && <ErrorMessage>{errors.reason}</ErrorMessage>}
             <HelperMessage>At least 10 characters. Shown in the audit comment.</HelperMessage>
           </Stack>

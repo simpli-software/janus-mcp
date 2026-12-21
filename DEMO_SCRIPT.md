@@ -6,8 +6,9 @@ Keys such as SHIP-1 are placeholders. The real keys come from the output of `scr
 
 ## Before recording
 
+- [ ] **Add the Janus panel to each issue.** Janus is not on an issue until it is added. On each issue you will show (the three release keys and the security bug), open the Apps menu (the grid icon under the issue title), then choose **Janus release gate**. Do it once per issue, before recording.
 - [ ] **Seed run.** Set `JIRA_SITE`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`, then run `./scripts/seed_demo.sh`. Write down the three release keys and the security bug key it prints.
-- [ ] **Stale checkout runbook.** The seed creates the three runbooks at the same moment, so they all get the same age. A single limit treats them the same. Choose one setup:
+- [ ] **Stale checkout runbook.** Required for SHIP-3 to show WARN: a fresh seed gives PASS on all three runbooks. The seed creates the three runbooks at the same moment, so they all get the same age. A single limit treats them the same. Choose one setup:
   - **Option A: short limit.** Run the seed at least 2 days before recording. Set the limit to 1 day:
 
     ```bash

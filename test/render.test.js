@@ -336,6 +336,36 @@ describe('recording an override', () => {
     assert.equal(all(r, 'Modal').length, 0);
   });
 
+  test('a click handler from before the typing still reads the typed values, and flags only the short reason', async () => {
+    const { r, calls } = await open();
+    const submitButton = () => all(r, 'Modal')[0].findAll((n) => n.type === 'LoadingButton')[0];
+    const stale = submitButton().props.onClick; // what UI Kit may still hold when the click arrives
+    await act(async () => field(r, 'sf-approver').props.onChange({ target: { value: 'Smoke Tester' } }));
+    await act(async () => field(r, 'sf-reason').props.onChange({ target: { value: 'short' } }));
+    await act(async () => stale());
+    assert.deepEqual(all(r, 'ErrorMessage').map(textOfInstance), ['Write at least 10 characters.']);
+    assert.equal(field(r, 'sf-approver').props.isInvalid, false);
+    assert.deepEqual(calls, []);
+  });
+
+  test('an error goes when its field becomes valid, and the other stays until it is fixed', async () => {
+    const { r, calls } = await open();
+    await click(all(r, 'Modal')[0].findAll((n) => n.type === 'LoadingButton')[0]);
+    assert.equal(all(r, 'ErrorMessage').length, 2);
+    await act(async () => field(r, 'sf-approver').props.onChange({ target: { value: 'Ana Lead' } }));
+    assert.deepEqual(all(r, 'ErrorMessage').map(textOfInstance), ['Write at least 10 characters.']);
+    assert.equal(field(r, 'sf-approver').props.isInvalid, false);
+    await act(async () => field(r, 'sf-reason').props.onChange({ target: { value: 'CAB approved' } }));
+    assert.equal(all(r, 'ErrorMessage').length, 0);
+    assert.equal(field(r, 'sf-reason').props.isInvalid, false);
+    // Going bad again shows nothing until the next submit.
+    await act(async () => field(r, 'sf-approver').props.onChange({ target: { value: '' } }));
+    assert.equal(all(r, 'ErrorMessage').length, 0);
+    await click(all(r, 'Modal')[0].findAll((n) => n.type === 'LoadingButton')[0]);
+    assert.deepEqual(all(r, 'ErrorMessage').map(textOfInstance), ['Enter who approved this.']);
+    assert.deepEqual(calls, []);
+  });
+
   test('a refusal from the app stays in the form, under its own title', async () => {
     const { r } = await open({ onRecordOverride: async () => ({ ok: false, error: 'You do not have permission to record an override on SHIP-1.' }) });
     await act(async () => field(r, 'sf-approver').props.onChange({ target: { value: 'Ana Lead' } }));
