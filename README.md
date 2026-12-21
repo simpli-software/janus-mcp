@@ -76,7 +76,7 @@ If the gate cannot run, the panel shows BLOCKED with the reason and no checks. N
 
 ## The release board
 
-Each Jira project has a **Release gates** page. It shows one gate for every unreleased version in the project, and one more for all open work in the project.
+Each Jira project has a **Release gates** page. It shows one gate for every unreleased version in the project, and one more for all open work in the project. Jira does not add it to the project's navigation for you: add it from **+** next to the project's tabs, **Apps**, **Release gates**, **Add to navigation**.
 
 - **What it shows.** How many versions are blocked, warn or clear. Then the next version to ship, with the same verdict block the issue panel uses. Then a table, worst verdict first: release, due date, verdict, score, the main reason and the number of failing rules. **View checks** opens a release in the same layout as the issue panel, read-only.
 - **Same verdict as everywhere else.** Each row is the gate a project-level check gives for that release, with no service filter, read as the app. A version is searched by its numeric id, so a version name is never put in a query.
@@ -467,7 +467,7 @@ This is one installation that covers Jira and Confluence on your site, and both 
 6. Show that the override is scoped. Add the label `security-critical` to a third open issue, then click **Re-run gate** on the first issue. It shows BLOCKED again, because an override never covers a new failure.
 7. Clear it. Move the labelled issues to Done, or remove the label. Click **Re-run gate**.
 
-**Optional: the release board.** In the project, open **Release gates**. Jira lists it with the project's other pages, and the wording can differ. With no versions it shows an empty state and the gate for all open work in the project. Create two versions in Releases. Add the label `security-critical` to an open issue and set its fix version to the first version. Click **Re-run all gates**. The first version shows BLOCKED. The second does not. **View checks** shows the same checks as the issue panel, with issue keys in place of summaries.
+**Optional: the release board.** In the project, open **Release gates**. It is not added to the project's navigation for you. If it is not listed, click **+** next to the project's tabs, choose **Apps**, then **Release gates**, then **Add to navigation**. The wording can differ. With no versions it shows an empty state and the gate for all open work in the project. Create two versions in Releases. Add the label `security-critical` to an open issue and set its fix version to the first version. Click **Re-run all gates**. The first version shows BLOCKED. The second does not. **View checks** shows the same checks as the issue panel, with issue keys in place of summaries.
 
 **Optional: Rovo chat.** Open Rovo chat and choose the Janus agent. Ask "Is this release clear to ship?" and give the issue key. It reports the same verdict. It cannot record an override.
 
