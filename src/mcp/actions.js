@@ -150,12 +150,13 @@ export async function getPolicyRules() {
   try {
     const { policy, invalid, blocking } = normalizePolicy(await loadStoredPolicy());
     const lastChange = (await loadPolicyHistory())[0];
+    const policyHash = safePolicyHash(policy);
     return {
       policy,
       // The fingerprint of this policy: the same value `evaluate-release-gate` returns as
       // `policyHash`, and the same one the policy page shows in short form.
-      policyHash: safePolicyHash(policy),
-      policyHashShort: shortHash(safePolicyHash(policy)),
+      policyHash,
+      policyHashShort: shortHash(policyHash),
       invalidStoredKeys: invalid,
       // Invalid stored keys with no safe default: their rule blocks until an admin fixes them.
       blockingStoredKeys: blocking,
