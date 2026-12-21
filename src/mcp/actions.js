@@ -18,6 +18,8 @@ import api from '@forge/api';
 import { normalizePolicy } from '../policy/defaults.js';
 import { ENGINE_VERSION } from '../policy/engine.js';
 import { parseGateInput } from '../policy/inputs.js';
+import { safePolicyHash } from '../lib/history.js';
+import { shortHash } from '../policy/panel.js';
 import { redactForCaller, evidenceIssueKeys } from '../policy/redact.js';
 import { runGate, recordOverride } from '../lib/gate.js';
 import { loadStoredPolicy, loadPolicyHistory } from '../lib/store.js';
@@ -127,10 +129,14 @@ export async function evaluateReleaseGate(payload = {}, context) {
       evidenceRedacted: r.evidenceRedacted,
       // The receipt is the fingerprint of the stored run with this state, or null when the
       // run could not be recorded (a HISTORY warning says so). `stateSince` is when that
-      // state was first recorded. `policyHash` identifies the policy the verdict used.
+      // state was first recorded. `policyHash` identifies the policy the verdict used, and
+      // `policyHashShort` is the part of it the panel and the policy page show, so a person and
+      // an agent can check they used the same policy. Both come from the one function
+      // (safePolicyHash) that the panel and the policy page use.
       receipt: r.receipt,
       stateSince: r.stateSince,
       policyHash: r.policyHash,
+      policyHashShort: shortHash(r.policyHash),
     };
   } catch (e) {
     if (!KNOWN_CODES.has(e.code)) console.error('evaluate-release-gate failed', e.name);
@@ -144,8 +150,13 @@ export async function getPolicyRules() {
   try {
     const { policy, invalid, blocking } = normalizePolicy(await loadStoredPolicy());
     const lastChange = (await loadPolicyHistory())[0];
+    const policyHash = safePolicyHash(policy);
     return {
       policy,
+      // The fingerprint of this policy: the same value `evaluate-release-gate` returns as
+      // `policyHash`, and the same one the policy page shows in short form.
+      policyHash,
+      policyHashShort: shortHash(policyHash),
       invalidStoredKeys: invalid,
       // Invalid stored keys with no safe default: their rule blocks until an admin fixes them.
       blockingStoredKeys: blocking,

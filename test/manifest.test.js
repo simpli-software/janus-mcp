@@ -185,6 +185,10 @@ describe('manifest shape', () => {
     }
   });
 
+  test('Jira and Confluence share one installation: Jira required, Confluence optional', () => {
+    assert.deepEqual(manifest.app.compatibility, { jira: { required: true }, confluence: { required: false } });
+  });
+
   test('the app has no egress and no other permissions than its scopes', () => {
     assert.deepEqual(Object.keys(manifest.permissions), ['scopes']);
   });

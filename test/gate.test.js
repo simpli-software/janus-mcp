@@ -2588,3 +2588,52 @@ describe('a project or release gate confirms the app can read the project', () =
     assert.equal(calls.filter((c) => /^\/rest\/api\/3\/project\/[^/]+$/.test(c.path)).length, 0);
   });
 });
+
+const { shortHash } = await import('../src/policy/panel.js');
+const { policyHash: policyHashOf } = await import('../src/policy/receipt.js');
+
+describe('one policy fingerprint on every surface', () => {
+  const stateOfPolicyPage = async () => {
+    const { normalizePolicy } = await import('../src/policy/defaults.js');
+    const { safePolicyHash } = await import('../src/lib/history.js');
+    const { loadStoredPolicy } = await import('../src/lib/store.js');
+    // What the policy page and the setup check compute (resolvers/admin.js).
+    return safePolicyHash(normalizePolicy(await loadStoredPolicy()).policy);
+  };
+
+  test('panel, MCP verdict, get-policy-rules and the policy page agree for a policy from the variable plus storage', async () => {
+    process.env.JANUS_POLICY = JSON.stringify({ maxStaleDocDays: 7, blockerLabels: ['sev1'] });
+    store.set('policy:v1', { maxOpenBlockers: 2, warnOnActiveP2: false });
+    site.issues = [SECURITY_BUG];
+    const panelHash = (await invokePanel('evaluate')).data.policyHash;
+    const mcp = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    const rules = await getPolicyRules();
+    const page = await stateOfPolicyPage();
+    assert.match(panelHash, /^[0-9a-f]{64}$/);
+    assert.notEqual(panelHash.slice(0, 12), policyHashOf({}).slice(0, 12), 'not the default policy');
+    for (const same of [mcp.policyHash, rules.policyHash, page]) assert.equal(same, panelHash);
+    // The 12 characters the panel and the policy page show are the ones the MCP tools hand back.
+    for (const short of [mcp.policyHashShort, rules.policyHashShort]) assert.equal(short, shortHash(panelHash));
+    assert.equal(mcp.policyHashShort.length, 12);
+  });
+
+  test('the same holds when stored values are invalid and fall back to defaults', async () => {
+    process.env.JANUS_POLICY = '{not json';
+    store.set('policy:v1', { maxStaleDocDays: -4, maxOpenBlockers: 1 });
+    const panelHash = (await invokePanel('evaluate')).data.policyHash;
+    const mcp = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(mcp.policyHash, panelHash);
+    assert.equal((await getPolicyRules()).policyHash, panelHash);
+    assert.equal(await stateOfPolicyPage(), panelHash);
+    assert.equal(mcp.policyHashShort, shortHash(panelHash));
+  });
+
+  test('changing the policy changes the fingerprint on every surface at once', async () => {
+    const before = (await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV)).policyHashShort;
+    store.set('policy:v1', { maxOpenBlockers: 3 });
+    const after = (await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV)).policyHashShort;
+    assert.notEqual(after, before);
+    assert.equal(shortHash((await invokePanel('evaluate')).data.policyHash), after);
+    assert.equal((await getPolicyRules()).policyHashShort, after);
+  });
+});
