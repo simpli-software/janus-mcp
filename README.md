@@ -216,12 +216,14 @@ Requires Node 22.12 or later (see `engines` in `package.json`) and `@forge/cli` 
    forge deploy
    ```
 
-8. Install on your site, for Jira and then for Confluence. The runbook rule reads Confluence, so without the second install every release is BLOCKED.
+8. Install on your site. Janus is one installation that covers Jira and Confluence and shares one storage. Install it in Jira first, then add the Confluence connection to the same installation. The runbook rule reads Confluence, so without the Confluence connection every release is BLOCKED.
 
    ```bash
    forge install --site <site>.atlassian.net --product jira
    forge install --site <site>.atlassian.net --product confluence
    ```
+
+   On a site that already has Janus, use `forge install --upgrade` for Jira instead of the first command. Never install the app in Confluence alone. A separate Confluence-only installation gets its own empty storage, so the Jira panel and the MCP tools would not see the same data.
 
 ### Production deploy and the installation link
 
@@ -372,7 +374,7 @@ Each row has a status, one sentence and, when something is wrong, one fix. A row
 | Row | What it does | When it is not OK |
 |---|---|---|
 | Jira search | Searches for one open issue, as the app. | Failed: every gate is blocked. |
-| Confluence search | Runs the gate's runbook search with no service, as the app. | Failed: install the app on Confluence. |
+| Confluence search | Runs the gate's runbook search with no service, as the app. | Failed: add the Confluence connection to the installation. |
 | Rollback runbook | Looks at what that search found. It is the gate's own runbook read, not a copy of it. | Failed when policy requires a runbook and none is found. Check when the freshest page is older than the limit. |
 | Incident issue type | Looks up the issue types named in policy, then runs the incident search for one result. | Check when no such type exists. Failed when incident projects are set and no type is visible, or a read fails. Not checked when the incident check is off. |
 | Permission lookup (MCP and Rovo) | Finds one project you can browse, asked as you. Then asks Jira about your own account on it, as the app. This is the fallback the MCP tools use when a caller's own check cannot answer. | Check when the lookup fails or answers without your account: callers are still checked as themselves, and a caller who has not authorised the app may be refused. Check when there was no project to test with. Failed only when Forge gave no account. |
@@ -447,12 +449,13 @@ Installation link: <paste link here>
 
 **Install.**
 
-1. Open the installation link above. Choose your site and install the app for Jira.
-2. Open the installation link again. Choose the same site and install the app for Confluence.
+1. Open the installation link above and click **Get app**.
+2. Choose your site. Jira is the required app. Tick Confluence as well, then click **Install**.
+3. If Confluence shows "Installation failed", click **Install** again.
 
-Without the Confluence install, every release shows BLOCKED, because the runbook rule cannot read Confluence.
+This is one installation that covers Jira and Confluence on your site, and both share the same storage. Without the Confluence connection, every release shows BLOCKED, because the runbook rule cannot read Confluence.
 
-**Check the install.** Open Jira settings (the cog), then Apps, then **Janus policy**. The **Setup check** at the top runs by itself. "Confluence search: Failed" means the Confluence install is missing. "Rollback runbook: Failed" and "Incident issue type: Check" are expected on a new site, and steps 2 and 3 below clear them. Every other row that checked something should say OK.
+**Check the install.** Open Jira settings (the cog), then Apps, then **Janus policy**. The **Setup check** at the top runs by itself. "Confluence search: Failed" means the Confluence connection is missing from the installation. "Rollback runbook: Failed" and "Incident issue type: Check" are expected on a new site, and steps 2 and 3 below clear them. Every other row that checked something should say OK.
 
 **Test it in five minutes, no script needed.**
 
